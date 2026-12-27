@@ -4931,13 +4931,6 @@ impl Niri {
             self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
         }
 
-        // Next, the screen transition texture.
-        {
-            if let Some(transition) = &state.screen_transition {
-                push(transition.render(ctx.target).into());
-            }
-        }
-
         // Next, the exit confirm dialog.
         self.exit_confirm_dialog
             .render(ctx.renderer, output, &mut |elem| push(elem.into()));
@@ -5027,6 +5020,11 @@ impl Niri {
             );
 
             return;
+        }
+
+        // Next, the screen transition texture.
+        if let Some(transition) = &state.screen_transition {
+            push(transition.render(ctx.target).into());
         }
 
         // Prepare the background elements.
@@ -7489,6 +7487,9 @@ impl Niri {
             } => {
                 self.event_loop.remove(deadline_token);
 
+                for state in self.output_state.values_mut() {
+                    state.screen_transition = None;
+                }
                 self.screenshot_ui.close();
                 self.cursor_manager
                     .set_cursor_image(CursorImageStatus::default_named());
@@ -7876,6 +7877,10 @@ impl Niri {
 
     pub fn do_screen_transition(&mut self, renderer: &mut GlesRenderer, delay_ms: Option<u16>) {
         let _span = tracy_client::span!("Niri::do_screen_transition");
+
+        if self.is_locked() {
+            return;
+        }
 
         self.update_render_elements(None);
 
