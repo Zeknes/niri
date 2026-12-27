@@ -104,7 +104,9 @@ use smithay::wayland::selection::data_device::{set_data_device_selection, DataDe
 use smithay::wayland::selection::ext_data_control::DataControlState as ExtDataControlState;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::selection::wlr_data_control::DataControlState as WlrDataControlState;
-use smithay::wayland::session_lock::{LockSurface, SessionLockManagerState, SessionLocker};
+use smithay::wayland::session_lock::{
+    LockSurface, LockSurfaceData, SessionLockManagerState, SessionLocker,
+};
 use smithay::wayland::shell::kde::decoration::KdeDecorationState;
 use smithay::wayland::shell::wlr_layer::{self, Layer, WlrLayerShellState};
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
@@ -899,6 +901,7 @@ impl State {
 
         // These should be called periodically, before flushing the clients.
         self.niri.popups.cleanup();
+        self.niri.refresh_lock_surfaces();
         self.refresh_popup_grab();
         self.update_keyboard_focus();
 
@@ -7403,6 +7406,10 @@ impl Niri {
 
             // If the client had died, continue with the new lock.
             info!("locking session (replacing existing dead lock)");
+            for state in self.output_state.values_mut() {
+                state.lock_surface = None;
+            }
+            self.queue_redraw_all();
 
             // The screens have not been blanked yet, go to Locking.
             self.lock_state = LockState::Locking(confirmation);
@@ -7418,6 +7425,10 @@ impl Niri {
 
             // If the client had died, continue with the new lock.
             info!("locking session (replacing existing dead lock)");
+            for state in self.output_state.values_mut() {
+                state.lock_surface = None;
+            }
+            self.queue_redraw_all();
 
             // Since the session was already locked, we know that the outputs are blanked, and
             // can lock right away.
@@ -7638,6 +7649,27 @@ impl Niri {
         };
 
         output_state.lock_surface = Some(surface);
+        if self.is_locked() {
+            self.queue_redraw(output);
+        }
+    }
+
+    pub fn refresh_lock_surfaces(&mut self) {
+        let mut changed = false;
+        for state in self.output_state.values_mut() {
+            if state
+                .lock_surface
+                .as_ref()
+                .is_some_and(|s| !lock_surface_is_alive(s))
+            {
+                state.lock_surface = None;
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.queue_redraw_all();
+        }
     }
 
     /// Activates the pointer constraint if necessary according to the current pointer contents.
@@ -8151,6 +8183,23 @@ impl ClientState {
         };
         *guard = Some((first_serial, now + XDG_ACTIVATION_TOKEN_TIMEOUT));
     }
+}
+
+fn lock_surface_is_alive(surface: &LockSurface) -> bool {
+    if !surface.alive() || !surface.ext_session_lock().is_alive() {
+        return false;
+    }
+
+    // Smithay resets LockSurfaceAttributes when ext_session_lock_surface_v1 is destroyed
+    // without notifying SessionLockHandler or making LockSurface::alive() false.
+    with_states(surface.wl_surface(), |states| {
+        states.data_map.get::<LockSurfaceData>().is_some_and(|data| {
+            let attrs = data.lock().unwrap();
+            attrs.server_pending.is_some()
+                || !attrs.pending_configures.is_empty()
+                || attrs.last_acked.is_some()
+        })
+    })
 }
 
 fn scale_relocate_crop<E: Element>(
